@@ -1,0 +1,167 @@
+blueprint:
+  name: Humidity hysteresis switch
+  description: |
+    Drive ONE switch (e.g. a humidifier plug) from the AVERAGE humidity of
+    several sensors, with a dead band around the target:
+
+      average below target - spread  ->  switch ON
+      average above target + spread  ->  switch OFF
+      anywhere in between            ->  switch left as it is
+
+    The band keeps the switch from flapping: once on, it stays on until the
+    average climbs past target + spread, and once off it stays off until the
+    average drops below target - spread. Example: target 50 %, spread 5 % ->
+    on below 45 %, off above 55 %.
+
+    Average: the plain mean of the sensors that currently report a number.
+    Unavailable / unknown / non-numeric sensors are left out. If none is left,
+    the switch is left alone (or turned off, see "When no sensor reports").
+
+    Checked whenever a sensor changes state, when Home Assistant starts, when
+    automations are reloaded, and when the switch comes back from unavailable.
+    The switch is only commanded when it is on/off and in the wrong state.
+    Inside the band a manual change sticks; outside it the next sensor update
+    puts the switch back.
+
+    Version: 2026-12-03
+  domain: automation
+
+  input:
+    sensors_section:
+      name: Humidity sensors
+      icon: mdi:water-percent
+      input:
+        humidity_sensors:
+          name: Sensors
+          description: >
+            One or more humidity sensors; their average drives the switch.
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: sensor
+                  device_class: humidity
+
+    control_section:
+      name: Switch and thresholds
+      icon: mdi:toggle-switch-outline
+      input:
+        target_switch:
+          name: Switch
+          description: >
+            Turned on when it is too dry, off when it is humid enough.
+            (An input_boolean works too, e.g. for a dry run.)
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - switch
+                    - input_boolean
+        target_humidity:
+          name: Target humidity
+          default: 50
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 0.5
+              unit_of_measurement: "%"
+              mode: slider
+        spread:
+          name: Spread
+          description: >
+            Half-width of the dead band: on below target - spread, off above
+            target + spread. 0 = no dead band (on below / off above the
+            target itself).
+          default: 5
+          selector:
+            number:
+              min: 0
+              max: 25
+              step: 0.5
+              unit_of_measurement: "%"
+              mode: slider
+
+    options_section:
+      name: Options
+      icon: mdi:tune
+      collapsed: true
+      input:
+        no_data_action:
+          name: When no sensor reports
+          description: >
+            What to do when none of the sensors reports a number (all
+            unavailable / unknown).
+          default: keep
+          selector:
+            select:
+              options:
+                - label: Leave the switch as it is
+                  value: keep
+                - label: Turn the switch off
+                  value: turn_off
+
+# The newest reading wins: a new trigger cancels a run still in progress.
+mode: restart
+
+trigger:
+  - platform: state
+    entity_id: !input humidity_sensors
+    # null = any state change, but NOT attribute-only changes.
+    to: ~
+  - platform: homeassistant
+    event: start
+  - platform: event
+    event_type: automation_reloaded
+  # Catch up when the switch (e.g. a smart plug) comes back online.
+  - platform: state
+    entity_id: !input target_switch
+    from:
+      - unavailable
+      - unknown
+    to:
+      - "on"
+      - "off"
+
+variables:
+  humidity_sensors: !input humidity_sensors
+  target_switch: !input target_switch
+  target_humidity: !input target_humidity
+  spread: !input spread
+  no_data_action: !input no_data_action
+  # Numeric readings only (unavailable / unknown / text are skipped).
+  readings: >
+    {%- set ns = namespace(v=[]) -%}
+    {%- for e in ([humidity_sensors] if humidity_sensors is string else humidity_sensors) -%}
+      {%- if is_number(states(e)) -%}
+        {%- set ns.v = ns.v + [states(e) | float] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.v }}
+  average_humidity: "{{ (readings | sum / readings | count) if readings | count > 0 else none }}"
+  lower: "{{ (target_humidity | float) - (spread | float) }}"
+  upper: "{{ (target_humidity | float) + (spread | float) }}"
+  # 'on' / 'off' = where the switch should be, 'keep' = leave it alone.
+  desired: >
+    {%- if average_humidity is none -%}
+      {{ 'off' if no_data_action == 'turn_off' else 'keep' }}
+    {%- elif average_humidity < lower -%}
+      on
+    {%- elif average_humidity > upper -%}
+      off
+    {%- else -%}
+      keep
+    {%- endif -%}
+
+condition:
+  # Only when a change is needed and the switch can take it (not unavailable).
+  - condition: template
+    value_template: >
+      {{ desired in ['on', 'off']
+         and states(target_switch) in ['on', 'off']
+         and not is_state(target_switch, desired) }}
+
+action:
+  - service: "homeassistant.turn_{{ desired }}"
+    target:
+      entity_id: "{{ target_switch }}"
