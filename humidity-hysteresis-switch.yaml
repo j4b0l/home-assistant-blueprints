@@ -1,38 +1,62 @@
 blueprint:
   name: Humidity hysteresis switch
   description: |
-    Drive ONE switch (e.g. a humidifier plug) from the AVERAGE humidity of
-    several sensors, with a dead band around the target:
+    Drive ONE switch (e.g. a humidifier plug) from the AVERAGE indoor humidity
+    of several sensors. The allowed humidity (the reference) follows the
+    OUTDOOR temperature: the colder it is outside, the drier the air has to be
+    kept, or windows and outer walls start to sweat.
 
-      average below target - spread  ->  switch ON
-      average above target + spread  ->  switch OFF
-      anywhere in between            ->  switch left as it is
+    Reference humidity - a straight line through the ends of the usual
+    guidance table (15 % at -29 °C, 50 % at 4 °C), about 1.06 % per °C:
 
-    The band keeps the switch from flapping: once on, it stays on until the
-    average climbs past target + spread, and once off it stays off until the
-    average drops below target - spread. Example: target 50 %, spread 5 % ->
-    on below 45 %, off above 55 %.
+      reference = 15 + (outdoor °C + 29) x 35 / 33
 
-    Average: the plain mean of the sensors that currently report a number.
-    Unavailable / unknown / non-numeric sensors are left out. If none is left,
-    the switch is left alone (or turned off, see "When no sensor reports").
+      outdoor   -29   -23   -18   -12    -7    -5     0     4 °C
+      reference  15    21    27    33    38    40    46    50 %
 
-    Checked whenever a sensor changes state, when Home Assistant starts, when
-    automations are reloaded, and when the switch comes back from unavailable.
-    The switch is only commanded when it is on/off and in the wrong state.
-    Inside the band a manual change sticks; outside it the next sensor update
-    puts the switch back.
+    Above the top temperature boundary the top's value is used, below the
+    bottom boundary the bottom's (defaults 4 °C -> 50 %, -29 °C -> 15 %).
+    Up to about -5.5 °C the line stays under the table's limits; between
+    -5.5 °C and 4 °C it allows up to 10 % more than the table's "below 40 %".
+    A lower top boundary caps it lower (top -5.5 °C caps it at 40 %).
 
-    Version: 2026-12-03
+    Switching, with "Maximum drop" (default 5 %):
+
+      average at or above the reference           ->  switch OFF
+      average below reference - maximum drop      ->  switch ON
+      anywhere in between                         ->  switch left as it is
+
+    so the humidity swings between the reference and the reference minus the
+    maximum drop. Example: 0 °C outside -> reference 45.8 %, on below 40.8 %,
+    off at 45.8 %.
+
+    Average: the plain mean of the sensors that currently report a number;
+    unavailable / unknown ones are left out. With no humidity reading, or no
+    outdoor temperature, the switch is left alone (or turned off, see "When
+    data is missing"). A °F outdoor sensor is converted to °C.
+
+    Checked whenever a humidity sensor or the outdoor temperature changes,
+    when Home Assistant starts, when automations are reloaded, and when the
+    switch comes back from unavailable. The switch is only commanded when it
+    is on/off and in the wrong state.
+
+    Running time limit (optional): give it a helper that measures how long the
+    switch has been on (e.g. a History stats helper) and a limit in hours. The
+    notification devices get a message once when the measured time reaches
+    90 % of the limit and once when it goes over the limit; both re-arm when
+    the helper drops back (resets). This only notifies - the switch is not
+    turned off.
+
+    Version: 2026-12-04
   domain: automation
 
   input:
     sensors_section:
-      name: Humidity sensors
+      name: Sensors
       icon: mdi:water-percent
       input:
         humidity_sensors:
-          name: Sensors
+          name: Indoor humidity sensors
           description: >
             One or more humidity sensors; their average drives the switch.
           selector:
@@ -41,15 +65,24 @@ blueprint:
               filter:
                 - domain: sensor
                   device_class: humidity
+        outdoor_temperature:
+          name: Outdoor temperature
+          description: >
+            Sets the reference humidity (°C, or °F converted to °C).
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: temperature
 
     control_section:
-      name: Switch and thresholds
+      name: Switch and reference
       icon: mdi:toggle-switch-outline
       input:
         target_switch:
           name: Switch
           description: >
-            Turned on when it is too dry, off when it is humid enough.
+            Turned on when it is too dry, off when the reference is reached.
             (An input_boolean works too, e.g. for a dry run.)
           selector:
             entity:
@@ -57,30 +90,100 @@ blueprint:
                 - domain:
                     - switch
                     - input_boolean
-        target_humidity:
-          name: Target humidity
-          default: 50
-          selector:
-            number:
-              min: 0
-              max: 100
-              step: 0.5
-              unit_of_measurement: "%"
-              mode: slider
-        spread:
-          name: Spread
+        max_drop:
+          name: Maximum drop
           description: >
-            Half-width of the dead band: on below target - spread, off above
-            target + spread. 0 = no dead band (on below / off above the
-            target itself).
+            How far the average may fall below the reference before the switch
+            turns on. The switch turns off again at the reference.
           default: 5
           selector:
             number:
-              min: 0
-              max: 25
+              min: 1
+              max: 30
               step: 0.5
               unit_of_measurement: "%"
               mode: slider
+        top_temperature:
+          name: Top temperature boundary
+          description: >
+            Above this outdoor temperature the reference stays at its value
+            here (default 4 °C -> 50 %). Must be above the bottom boundary.
+          default: 4
+          selector:
+            number:
+              min: -40
+              max: 30
+              step: 0.5
+              unit_of_measurement: °C
+              mode: box
+        bottom_temperature:
+          name: Bottom temperature boundary
+          description: >
+            Below this outdoor temperature the reference stays at its value
+            here (default -29 °C -> 15 %).
+          default: -29
+          selector:
+            number:
+              min: -50
+              max: 20
+              step: 0.5
+              unit_of_measurement: °C
+              mode: box
+
+    time_section:
+      name: Running time limit (optional)
+      icon: mdi:timer-outline
+      collapsed: true
+      input:
+        on_time_helper:
+          name: On-time helper
+          description: >
+            A sensor or number helper whose value is how long the switch has
+            been on, e.g. a History stats helper (entity = the switch, state
+            "on", type "time"). Its unit is read from the entity: s, min, h or
+            d (none = hours). The blueprint only reads it; it resets the way
+            the helper resets. Leave empty to turn the limit off.
+          default:
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - sensor
+                    - input_number
+        time_limit:
+          name: Time limit
+          description: >
+            Notify at 90 % of this and again when it is exceeded. 0 = off.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 720
+              step: 0.25
+              unit_of_measurement: h
+              mode: box
+
+    notify_section:
+      name: Notifications (optional)
+      icon: mdi:bell-outline
+      collapsed: true
+      input:
+        notify_devices:
+          name: Notify devices
+          description: >
+            Mobile app devices that get the running-time notifications.
+            None = no notifications.
+          default: []
+          selector:
+            device:
+              multiple: true
+              filter:
+                - integration: mobile_app
+        notify_title:
+          name: Notification title
+          default: "💧 Humidifier"
+          selector:
+            text: {}
 
     options_section:
       name: Options
@@ -88,10 +191,10 @@ blueprint:
       collapsed: true
       input:
         no_data_action:
-          name: When no sensor reports
+          name: When data is missing
           description: >
-            What to do when none of the sensors reports a number (all
-            unavailable / unknown).
+            What to do when no humidity sensor reports a number, or the outdoor
+            temperature is unavailable.
           default: keep
           selector:
             select:
@@ -101,20 +204,35 @@ blueprint:
                 - label: Turn the switch off
                   value: turn_off
 
-# The newest reading wins: a new trigger cancels a run still in progress.
-mode: restart
+# Runs are queued, never cancelled (a notification is never cut short); each
+# decision uses the readings from its own trigger, the newest one runs last.
+mode: queued
+max: 10
+max_exceeded: silent
+
+trigger_variables:
+  on_time_helper: !input on_time_helper
+  time_limit: !input time_limit
 
 trigger:
-  - platform: state
+  - id: humidity
+    platform: state
     entity_id: !input humidity_sensors
     # null = any state change, but NOT attribute-only changes.
     to: ~
-  - platform: homeassistant
+  - id: outdoor
+    platform: state
+    entity_id: !input outdoor_temperature
+    to: ~
+  - id: start
+    platform: homeassistant
     event: start
-  - platform: event
+  - id: reload
+    platform: event
     event_type: automation_reloaded
   # Catch up when the switch (e.g. a smart plug) comes back online.
-  - platform: state
+  - id: switch_back
+    platform: state
     entity_id: !input target_switch
     from:
       - unavailable
@@ -122,13 +240,43 @@ trigger:
     to:
       - "on"
       - "off"
+  # Running time: template triggers fire once when they turn true, and re-arm
+  # when they turn false again (helper reset). False without helper / limit.
+  - id: time_near
+    platform: template
+    value_template: >
+      {%- set limit = time_limit | float(0) -%}
+      {%- if on_time_helper is string and on_time_helper != '' and limit > 0
+             and is_number(states(on_time_helper)) -%}
+        {%- set u = state_attr(on_time_helper, 'unit_of_measurement') -%}
+        {%- set k = 1 / 3600 if u == 's' else 1 / 60 if u == 'min' else 24 if u == 'd' else 1 -%}
+        {{ states(on_time_helper) | float * k >= 0.9 * limit }}
+      {%- else -%}
+        false
+      {%- endif -%}
+  - id: time_exceeded
+    platform: template
+    value_template: >
+      {%- set limit = time_limit | float(0) -%}
+      {%- if on_time_helper is string and on_time_helper != '' and limit > 0
+             and is_number(states(on_time_helper)) -%}
+        {%- set u = state_attr(on_time_helper, 'unit_of_measurement') -%}
+        {%- set k = 1 / 3600 if u == 's' else 1 / 60 if u == 'min' else 24 if u == 'd' else 1 -%}
+        {{ states(on_time_helper) | float * k > limit }}
+      {%- else -%}
+        false
+      {%- endif -%}
 
 variables:
   humidity_sensors: !input humidity_sensors
+  outdoor_temperature: !input outdoor_temperature
   target_switch: !input target_switch
-  target_humidity: !input target_humidity
-  spread: !input spread
+  max_drop: !input max_drop
+  top_temperature: !input top_temperature
+  bottom_temperature: !input bottom_temperature
   no_data_action: !input no_data_action
+  notify_title: !input notify_title
+  trigger_id: "{{ trigger.id | default('') }}"
   # Numeric readings only (unavailable / unknown / text are skipped).
   readings: >
     {%- set ns = namespace(v=[]) -%}
@@ -139,29 +287,85 @@ variables:
     {%- endfor -%}
     {{ ns.v }}
   average_humidity: "{{ (readings | sum / readings | count) if readings | count > 0 else none }}"
-  lower: "{{ (target_humidity | float) - (spread | float) }}"
-  upper: "{{ (target_humidity | float) + (spread | float) }}"
+  outdoor_celsius: >
+    {%- set t = states(outdoor_temperature) -%}
+    {%- if is_number(t) -%}
+      {{ ((t | float) - 32) * 5 / 9
+         if state_attr(outdoor_temperature, 'unit_of_measurement') in ['°F', '℉']
+         else t | float }}
+    {%- else -%}
+      {{ none }}
+    {%- endif -%}
+  # 15 % at -29 °C .. 50 % at 4 °C, the temperature clamped to the boundaries.
+  reference_humidity: >
+    {%- if outdoor_celsius is none -%}
+      {{ none }}
+    {%- else -%}
+      {%- set t = [[outdoor_celsius, bottom_temperature | float] | max, top_temperature | float] | min -%}
+      {{ (15 + (t + 29) * 35 / 33) | round(1) }}
+    {%- endif -%}
   # 'on' / 'off' = where the switch should be, 'keep' = leave it alone.
   desired: >
-    {%- if average_humidity is none -%}
+    {%- if average_humidity is none or reference_humidity is none -%}
       {{ 'off' if no_data_action == 'turn_off' else 'keep' }}
-    {%- elif average_humidity < lower -%}
-      on
-    {%- elif average_humidity > upper -%}
+    {%- elif average_humidity >= reference_humidity -%}
       off
+    {%- elif average_humidity < reference_humidity - (max_drop | float) -%}
+      on
     {%- else -%}
       keep
     {%- endif -%}
-
-condition:
-  # Only when a change is needed and the switch can take it (not unavailable).
-  - condition: template
-    value_template: >
-      {{ desired in ['on', 'off']
-         and states(target_switch) in ['on', 'off']
-         and not is_state(target_switch, desired) }}
+  on_time_hours: >
+    {%- if on_time_helper is string and on_time_helper != ''
+           and is_number(states(on_time_helper)) -%}
+      {%- set u = state_attr(on_time_helper, 'unit_of_measurement') -%}
+      {%- set k = 1 / 3600 if u == 's' else 1 / 60 if u == 'min' else 24 if u == 'd' else 1 -%}
+      {{ states(on_time_helper) | float * k }}
+    {%- else -%}
+      {{ none }}
+    {%- endif -%}
 
 action:
-  - service: "homeassistant.turn_{{ desired }}"
-    target:
-      entity_id: "{{ target_switch }}"
+  - choose:
+      # --- Running time notifications (never touch the switch) --------------
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger_id in ['time_near', 'time_exceeded'] }}"
+        sequence:
+          - variables:
+              switch_name: "{{ state_attr(target_switch, 'friendly_name') or target_switch }}"
+              limit: "{{ time_limit | float(0) }}"
+              time_message: >
+                {%- if on_time_hours is none or limit <= 0 -%}
+                {%- elif trigger_id == 'time_exceeded' -%}
+                  {{ switch_name }} has been on for {{ '%.1f' | format(on_time_hours) }} h - over its {{ '%g' | format(limit) }} h limit.
+                {%- elif on_time_hours <= limit -%}
+                  {{ switch_name }} has been on for {{ '%.1f' | format(on_time_hours) }} h - 90 % of its {{ '%g' | format(limit) }} h limit.
+                {%- endif -%}
+          # A jump straight past the limit fires both triggers: only the
+          # "over the limit" message is sent.
+          - condition: template
+            value_template: "{{ time_message | length > 0 }}"
+          - repeat:
+              for_each: !input notify_devices
+              sequence:
+                # Device actions reject a templated device_id, so call the
+                # mobile_app notify service built from the device's (original)
+                # name instead.
+                - service: >-
+                    notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}
+                  data:
+                    title: "{{ notify_title }}"
+                    message: "{{ time_message }}"
+    # --- Humidity control ----------------------------------------------------
+    default:
+      # Only when a change is needed and the switch can take it (not
+      # unavailable).
+      - condition: template
+        value_template: >
+          {{ desired in ['on', 'off']
+             and states(target_switch) in ['on', 'off']
+             and not is_state(target_switch, desired) }}
+      - service: "homeassistant.turn_{{ desired }}"
+        target:
+          entity_id: "{{ target_switch }}"
