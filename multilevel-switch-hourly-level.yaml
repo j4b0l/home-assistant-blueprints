@@ -1,0 +1,374 @@
+blueprint:
+  name: Multilevel switch hourly level
+  description: |
+    When a light on a multilevel switch (e.g. a Shelly Wave dimmer) is
+    switched ON, set its brightness to the level scheduled for the current
+    hour. One level per hour of the 24 h clock: "07:00 - 07:59" is the level
+    for any switch-on from 07:00 to 07:59.
+
+    - Only the off -> on change applies a level. Switching off needs nothing:
+      a dimmer cannot be given a level while off without turning on, so the
+      next switch-on picks up the level of its hour.
+    - By default only switch-ons at the device itself (the wall switch)
+      count: a change Home Assistant did not start - no user, no automation
+      or script behind it. Switch-ons from Home Assistant (dashboard, scenes,
+      automations, voice assistants) keep the brightness they asked for.
+      Turn off "Wall switch only" to apply the schedule to every switch-on.
+    - 0 % for an hour = leave the device's own level in that hour.
+    - Nothing is sent when the light is already at the scheduled level.
+
+    Version: 2026-12-10
+  domain: automation
+
+  input:
+    light_section:
+      name: Light
+      icon: mdi:lightbulb-on-outline
+      input:
+        light_entity:
+          name: Multilevel switch
+          description: >
+            The dimmer's light entity (a Z-Wave multilevel switch shows up as
+            a light).
+          selector:
+            entity:
+              filter:
+                - domain: light
+        physical_only:
+          name: Wall switch only
+          description: >
+            On: apply the schedule only when the light is switched on at the
+            device itself. Off: on every switch-on, also from Home Assistant.
+          default: true
+          selector:
+            boolean: {}
+
+    night_section:
+      name: Night (00:00 - 05:59)
+      icon: mdi:weather-night
+      collapsed: true
+      input:
+        hour_00:
+          name: "00:00 - 00:59"
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_01:
+          name: "01:00 - 01:59"
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_02:
+          name: "02:00 - 02:59"
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_03:
+          name: "03:00 - 03:59"
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_04:
+          name: "04:00 - 04:59"
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_05:
+          name: "05:00 - 05:59"
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+
+    morning_section:
+      name: Morning (06:00 - 11:59)
+      icon: mdi:weather-sunset-up
+      collapsed: true
+      input:
+        hour_06:
+          name: "06:00 - 06:59"
+          default: 40
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_07:
+          name: "07:00 - 07:59"
+          default: 70
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_08:
+          name: "08:00 - 08:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_09:
+          name: "09:00 - 09:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_10:
+          name: "10:00 - 10:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_11:
+          name: "11:00 - 11:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+
+    afternoon_section:
+      name: Afternoon (12:00 - 17:59)
+      icon: mdi:weather-sunny
+      collapsed: true
+      input:
+        hour_12:
+          name: "12:00 - 12:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_13:
+          name: "13:00 - 13:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_14:
+          name: "14:00 - 14:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_15:
+          name: "15:00 - 15:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_16:
+          name: "16:00 - 16:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_17:
+          name: "17:00 - 17:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+
+    evening_section:
+      name: Evening (18:00 - 23:59)
+      icon: mdi:weather-sunset-down
+      collapsed: true
+      input:
+        hour_18:
+          name: "18:00 - 18:59"
+          default: 100
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_19:
+          name: "19:00 - 19:59"
+          default: 80
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_20:
+          name: "20:00 - 20:59"
+          default: 60
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_21:
+          name: "21:00 - 21:59"
+          default: 40
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_22:
+          name: "22:00 - 22:59"
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+        hour_23:
+          name: "23:00 - 23:59"
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+
+# Each switch-on is handled in turn; a run takes one service call.
+mode: queued
+max: 5
+max_exceeded: silent
+
+trigger:
+  # off -> on only: unavailable -> on (device or HA restart) does not count.
+  - platform: state
+    entity_id: !input light_entity
+    from: "off"
+    to: "on"
+
+variables:
+  light_entity: !input light_entity
+  physical_only: !input physical_only
+  # levels[h] = level for h:00 - h:59.
+  levels:
+    - !input hour_00
+    - !input hour_01
+    - !input hour_02
+    - !input hour_03
+    - !input hour_04
+    - !input hour_05
+    - !input hour_06
+    - !input hour_07
+    - !input hour_08
+    - !input hour_09
+    - !input hour_10
+    - !input hour_11
+    - !input hour_12
+    - !input hour_13
+    - !input hour_14
+    - !input hour_15
+    - !input hour_16
+    - !input hour_17
+    - !input hour_18
+    - !input hour_19
+    - !input hour_20
+    - !input hour_21
+    - !input hour_22
+    - !input hour_23
+  level: "{{ levels[now().hour] | int(0) }}"
+
+condition:
+  # Wall switch: the change carries a fresh context - no user (dashboard,
+  # voice) and no parent (automation, script, scene) behind it.
+  - condition: template
+    value_template: >
+      {{ not physical_only
+         or (trigger.to_state.context.user_id is none
+             and trigger.to_state.context.parent_id is none) }}
+  # 0 % = leave the device's own level.
+  - condition: template
+    value_template: "{{ level > 0 }}"
+  # Already at the scheduled level (brightness is 0-255).
+  - condition: template
+    value_template: >
+      {{ ((state_attr(light_entity, 'brightness') | int(0)) * 100 / 255) | round(0) != level }}
+
+action:
+  - service: light.turn_on
+    target:
+      entity_id: "{{ light_entity }}"
+    data:
+      brightness_pct: "{{ level }}"
