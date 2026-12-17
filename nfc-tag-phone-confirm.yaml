@@ -1,0 +1,283 @@
+blueprint:
+  name: NFC tag confirm on phone
+  description: |
+    Scan an NFC tag with the Home Assistant app, then confirm on the SAME
+    phone. The phone that scanned the tag gets a notification with "Confirm"
+    and "Cancel" buttons. "Confirm" within the confirmation window (default
+    30 s) runs, in this order:
+
+      1. the "Turn off" entities are turned off
+      2. the "Turn on" entities are turned on
+      3. the "Automations to trigger" are triggered
+
+    If nobody confirms in time, the notification expires: it is removed from
+    the phone and nothing runs. "Cancel" ends it at once.
+
+    Skip when (optional): if ANY of these conditions is true, the scan is
+    ignored and no notification is sent. They are checked again on "Confirm",
+    so nothing runs if one became true in the meantime. Templates in them can
+    use trigger.event.data.device_id (the phone that scanned).
+
+    Only scans made by a Home Assistant app (a mobile_app device) are
+    answered. A scan by another reader, e.g. an ESPHome NFC reader, is
+    ignored, because there is no phone to ask.
+
+    One confirmation at a time: while a notification is waiting, further
+    scans of this tag (from any phone) are ignored.
+
+    The notification texts may use {{ tag_name }}, {{ confirm_seconds }} and
+    {{ summary }} (the list of what "Confirm" will do).
+
+    Version: 2026-12-17
+  domain: automation
+
+  input:
+    tag_section:
+      name: Tag
+      icon: mdi:nfc-variant
+      input:
+        tag:
+          name: NFC tag
+          description: >
+            The tag that starts the confirmation. Every tag from Settings ->
+            Tags appears here as a tag.* entity.
+          selector:
+            entity:
+              filter:
+                - domain: tag
+        confirm_seconds:
+          name: Confirmation window
+          description: >
+            How long the notification can be confirmed. After that it is
+            removed from the phone and nothing runs.
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 300
+              step: 1
+              unit_of_measurement: s
+              mode: slider
+        skip_conditions:
+          name: Skip when (optional)
+          description: >
+            If ANY of these conditions is true, the scan is ignored (no
+            notification), and a "Confirm" pressed while one is true does
+            nothing. Empty = never skip.
+          default: []
+          selector:
+            condition: {}
+
+    confirm_section:
+      name: On confirm
+      icon: mdi:check-circle-outline
+      input:
+        turn_off_entities:
+          name: Turn off
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain:
+                    - switch
+                    - light
+                    - input_boolean
+        turn_on_entities:
+          name: Turn on
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain:
+                    - switch
+                    - light
+                    - input_boolean
+        automations:
+          name: Automations to trigger
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: automation
+        skip_automation_conditions:
+          name: Skip the automations' conditions
+          description: >
+            On (default): the triggered automations' conditions are skipped
+            and their actions always run. Off: their conditions are checked
+            first.
+          default: true
+          selector:
+            boolean: {}
+
+    notification_section:
+      name: Notification
+      icon: mdi:cellphone-message
+      collapsed: true
+      input:
+        notify_title:
+          name: Title
+          default: "🏷️ {{ tag_name }}"
+          selector:
+            text: {}
+        notify_message:
+          name: Message
+          description: >
+            May use {{ tag_name }}, {{ confirm_seconds }} and {{ summary }}
+            (one line each for what is turned off, turned on and triggered).
+          default: |-
+            Confirm within {{ confirm_seconds }} s.
+            {{ summary }}
+          selector:
+            text:
+              multiline: true
+        confirm_label:
+          name: Confirm button
+          default: Confirm
+          selector:
+            text: {}
+        cancel_label:
+          name: Cancel button
+          default: Cancel
+          selector:
+            text: {}
+
+# One confirmation at a time: the run waits for the answer, and scans during
+# the wait are dropped silently.
+mode: single
+max_exceeded: silent
+
+variables:
+  tag_entity: !input tag
+  confirm_seconds: !input confirm_seconds
+  turn_off_entities: !input turn_off_entities
+  turn_on_entities: !input turn_on_entities
+  automations: !input automations
+  # The tag's id (UUID) that the tag_scanned event carries.
+  target_tag_id: "{{ state_attr(tag_entity, 'tag_id') }}"
+  tag_name: "{{ state_attr(tag_entity, 'friendly_name') or tag_entity }}"
+  # The device that scanned; None when the scan did not say.
+  scan_device: "{{ trigger.event.data.get('device_id') }}"
+  # Only a Home Assistant app device can get the notification.
+  is_phone: >
+    {{ scan_device is not none
+       and 'mobile_app' in ((device_attr(scan_device, 'identifiers') or [])
+                            | map('first') | list) }}
+  # "Turn off: ...", "Turn on: ...", "Run: ..." - one line each, empty lists
+  # left out. Shown in the notification via {{ summary }}.
+  summary: >-
+    {%- set ns = namespace(lines=[]) -%}
+    {%- for label, items in [('Turn off', turn_off_entities),
+                             ('Turn on', turn_on_entities),
+                             ('Run', automations)] -%}
+      {%- set nm = namespace(names=[]) -%}
+      {%- for e in items -%}
+        {%- set nm.names = nm.names + [state_attr(e, 'friendly_name') or e] -%}
+      {%- endfor -%}
+      {%- if nm.names -%}
+        {%- set ns.lines = ns.lines + [label ~ ': ' ~ nm.names | join(', ')] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {{ ns.lines | join('\n') }}
+
+# Fire on any tag scan; the conditions keep only the chosen tag. (A trigger's
+# tag_id can't be templated, so the id is matched here.)
+trigger:
+  - platform: event
+    event_type: tag_scanned
+
+condition:
+  - condition: template
+    value_template: "{{ target_tag_id is not none and trigger.event.data.tag_id == target_tag_id }}"
+  - condition: template
+    value_template: "{{ is_phone }}"
+  # True only when none of the "Skip when" conditions is true (and when there
+  # are none).
+  - condition: not
+    conditions: !input skip_conditions
+
+action:
+  # Unique per run, so an old notification's buttons can never answer this
+  # run (pattern from the Companion app docs).
+  - variables:
+      action_confirm: "{{ 'NFC_CONFIRM_' ~ context.id }}"
+      action_cancel: "{{ 'NFC_CANCEL_' ~ context.id }}"
+      notification_tag: "{{ 'nfc_confirm_' ~ context.id }}"
+      # Device actions reject a templated device_id, so call the mobile_app
+      # notify service built from the device's (original) name instead.
+      notify_service: "notify.mobile_app_{{ device_attr(scan_device, 'name') | slugify }}"
+  - service: "{{ notify_service }}"
+    data:
+      title: !input notify_title
+      message: !input notify_message
+      data:
+        tag: "{{ notification_tag }}"
+        # Android removes the notification when the window closes.
+        timeout: "{{ confirm_seconds | int }}"
+        # Deliver at once: Android (ttl / priority) and iOS (interruption level).
+        ttl: 0
+        priority: high
+        push:
+          interruption-level: time-sensitive
+        actions:
+          - action: "{{ action_confirm }}"
+            title: !input confirm_label
+          - action: "{{ action_cancel }}"
+            title: !input cancel_label
+  - wait_for_trigger:
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ action_confirm }}"
+      - platform: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: "{{ action_cancel }}"
+    timeout: "{{ confirm_seconds }}"
+    continue_on_timeout: true
+  # Expired: take the notification off the phone (iOS has no timeout of its
+  # own; on Android this is a no-op).
+  - if:
+      - condition: template
+        value_template: "{{ wait.trigger is none }}"
+    then:
+      - service: "{{ notify_service }}"
+        continue_on_error: true
+        data:
+          message: clear_notification
+          data:
+            tag: "{{ notification_tag }}"
+  # Expired or cancelled: stop here.
+  - condition: template
+    value_template: "{{ wait.trigger is not none and wait.trigger.event.data.action == action_confirm }}"
+  # Checked again: a "Skip when" condition may have become true meanwhile.
+  - condition: not
+    conditions: !input skip_conditions
+  - if:
+      - condition: template
+        value_template: "{{ turn_off_entities | length > 0 }}"
+    then:
+      - service: homeassistant.turn_off
+        continue_on_error: true
+        target:
+          entity_id: "{{ turn_off_entities }}"
+  - if:
+      - condition: template
+        value_template: "{{ turn_on_entities | length > 0 }}"
+    then:
+      - service: homeassistant.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ turn_on_entities }}"
+  - if:
+      - condition: template
+        value_template: "{{ automations | length > 0 }}"
+    then:
+      - service: automation.trigger
+        continue_on_error: true
+        target:
+          entity_id: "{{ automations }}"
+        data:
+          skip_condition: !input skip_automation_conditions

@@ -1,0 +1,218 @@
+blueprint:
+  name: Climate average by floor and room
+  description: |
+    One sensor with the average TEMPERATURE or HUMIDITY of any number of
+    sensors, grouped by Home Assistant's own rooms (areas) and floors.
+
+    Measurement toggle: "°C" = temperature, "%" = humidity. Only sensors of
+    the chosen kind count (device class temperature / humidity, or no device
+    class but the same unit), so one sensor list can feed two instances - one
+    per measurement.
+
+    Grouping (from each sensor's area, or its device's area, and the area's
+    floor):
+      room  = mean of the room's sensors
+      floor = mean of the floor's rooms
+      state = mean of every sensor, room or floor ("Average by", default
+              rooms: a room with three sensors counts once)
+    A sensor without an area is its own room (named after the sensor); an
+    area without a floor goes under "No floor".
+
+    Unreachable sensors (unavailable, unknown, not a number) are left out of
+    every average at that moment and listed in the "excluded" attribute.
+    With nothing usable the state is unknown.
+
+    Attributes:
+      floors           {floor: {average, rooms: {room: average}}}
+      rooms            {room: average}
+      sensors_counted  number of sensors in the averages
+      excluded         unreachable sensors, with their state
+
+    This is a TEMPLATE blueprint: it is used from YAML, not from the Helpers
+    UI. Install it under blueprints/template/... and create each sensor with:
+
+      template:
+        - use_blueprint:
+            path: j4b0l/climate-average-by-floor-and-room.yaml
+            input:
+              measurement: "°C"
+              sensors:
+                - sensor.salon_temperature
+                - sensor.kuchnia_temperature
+          name: "Dom - temperatura (średnia)"
+          unique_id: home_average_temperature
+
+    Then reload Template entities (Developer tools -> YAML).
+
+    Version: 2026-12-10
+  domain: template
+
+  input:
+    output_section:
+      name: Output
+      icon: mdi:sigma
+      input:
+        measurement:
+          name: Measurement
+          description: >
+            Temperature or humidity. Also the sensor's unit.
+          default: "°C"
+          selector:
+            select:
+              options:
+                - label: Temperature (°C)
+                  value: "°C"
+                - label: Humidity (%)
+                  value: "%"
+        average_by:
+          name: Average by
+          description: >
+            What counts once in the overall average: each room (default),
+            each sensor, or each floor.
+          default: rooms
+          selector:
+            select:
+              options:
+                - label: Each room
+                  value: rooms
+                - label: Each sensor
+                  value: sensors
+                - label: Each floor
+                  value: floors
+        precision:
+          name: Precision
+          description: Decimal places of the state and the room / floor values.
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 3
+              step: 1
+              mode: box
+
+    sensors_section:
+      name: Sensors
+      icon: mdi:thermometer-lines
+      input:
+        sensors:
+          name: Sensors
+          description: >
+            Any number of temperature and/or humidity sensors. Sensors of the
+            other kind are ignored.
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: sensor
+                  device_class: temperature
+                - domain: sensor
+                  device_class: humidity
+
+variables:
+  measurement: !input measurement
+  sensor_list: !input sensors
+  average_by: !input average_by
+  precision: !input precision
+
+# Each template repeats the same first part: pick the usable readings of the
+# chosen kind (kind = device class, or the unit when there is no device class)
+# with their room and floor. Template sensors cannot share computed values.
+sensor:
+  unit_of_measurement: !input measurement
+  state_class: measurement
+  icon: "{{ 'mdi:water-percent' if measurement == '%' else 'mdi:thermometer' }}"
+  state: >
+    {%- set kind = 'humidity' if measurement == '%' else 'temperature' -%}
+    {%- set ns = namespace(items=[]) -%}
+    {%- for e in ([sensor_list] if sensor_list is string else sensor_list) if e -%}
+      {%- set dc = state_attr(e, 'device_class') -%}
+      {%- set u = state_attr(e, 'unit_of_measurement') -%}
+      {%- set other_kind = (dc is not none and dc != kind) or (dc is none and u is not none and u != measurement) -%}
+      {%- if not other_kind and is_number(states(e)) -%}
+        {%- set ns.items = ns.items + [{'room': area_name(e) or state_attr(e, 'friendly_name') or e,
+                                        'floor': floor_name(e) or 'No floor', 'v': states(e) | float}] -%}
+      {%- endif -%}
+    {%- endfor -%}
+    {%- set rm = namespace(list=[]) -%}
+    {%- for r in ns.items | map(attribute='room') | unique -%}
+      {%- set in_room = ns.items | selectattr('room', 'eq', r) | list -%}
+      {%- set vals = in_room | map(attribute='v') | list -%}
+      {%- set rm.list = rm.list + [{'room': r, 'floor': (in_room | first).floor, 'v': vals | sum / vals | count}] -%}
+    {%- endfor -%}
+    {%- set fm = namespace(list=[]) -%}
+    {%- for f in rm.list | map(attribute='floor') | unique -%}
+      {%- set vals = rm.list | selectattr('floor', 'eq', f) | map(attribute='v') | list -%}
+      {%- set fm.list = fm.list + [{'floor': f, 'v': vals | sum / vals | count}] -%}
+    {%- endfor -%}
+    {%- set pick = ns.items if average_by == 'sensors' else fm.list if average_by == 'floors' else rm.list -%}
+    {%- set vals = pick | map(attribute='v') | list -%}
+    {{ (vals | sum / vals | count) | round(precision | int(1)) if vals | count > 0 else none }}
+  attributes:
+    floors: >
+      {%- set kind = 'humidity' if measurement == '%' else 'temperature' -%}
+      {%- set ns = namespace(items=[]) -%}
+      {%- for e in ([sensor_list] if sensor_list is string else sensor_list) if e -%}
+        {%- set dc = state_attr(e, 'device_class') -%}
+        {%- set u = state_attr(e, 'unit_of_measurement') -%}
+        {%- set other_kind = (dc is not none and dc != kind) or (dc is none and u is not none and u != measurement) -%}
+        {%- if not other_kind and is_number(states(e)) -%}
+          {%- set ns.items = ns.items + [{'room': area_name(e) or state_attr(e, 'friendly_name') or e,
+                                          'floor': floor_name(e) or 'No floor', 'v': states(e) | float}] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- set rm = namespace(list=[]) -%}
+      {%- for r in ns.items | map(attribute='room') | unique -%}
+        {%- set in_room = ns.items | selectattr('room', 'eq', r) | list -%}
+        {%- set vals = in_room | map(attribute='v') | list -%}
+        {%- set rm.list = rm.list + [{'room': r, 'floor': (in_room | first).floor, 'v': vals | sum / vals | count}] -%}
+      {%- endfor -%}
+      {%- set out = namespace(d={}) -%}
+      {%- for f in rm.list | map(attribute='floor') | unique -%}
+        {%- set on_floor = rm.list | selectattr('floor', 'eq', f) | list -%}
+        {%- set vals = on_floor | map(attribute='v') | list -%}
+        {%- set rooms = namespace(d={}) -%}
+        {%- for x in on_floor -%}
+          {%- set rooms.d = dict(rooms.d, **{x.room: x.v | round(precision | int(1))}) -%}
+        {%- endfor -%}
+        {%- set out.d = dict(out.d, **{f: {'average': (vals | sum / vals | count) | round(precision | int(1)), 'rooms': rooms.d}}) -%}
+      {%- endfor -%}
+      {{ out.d }}
+    rooms: >
+      {%- set kind = 'humidity' if measurement == '%' else 'temperature' -%}
+      {%- set ns = namespace(items=[]) -%}
+      {%- for e in ([sensor_list] if sensor_list is string else sensor_list) if e -%}
+        {%- set dc = state_attr(e, 'device_class') -%}
+        {%- set u = state_attr(e, 'unit_of_measurement') -%}
+        {%- set other_kind = (dc is not none and dc != kind) or (dc is none and u is not none and u != measurement) -%}
+        {%- if not other_kind and is_number(states(e)) -%}
+          {%- set ns.items = ns.items + [{'room': area_name(e) or state_attr(e, 'friendly_name') or e, 'v': states(e) | float}] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- set out = namespace(d={}) -%}
+      {%- for r in ns.items | map(attribute='room') | unique -%}
+        {%- set vals = ns.items | selectattr('room', 'eq', r) | map(attribute='v') | list -%}
+        {%- set out.d = dict(out.d, **{r: (vals | sum / vals | count) | round(precision | int(1))}) -%}
+      {%- endfor -%}
+      {{ out.d }}
+    sensors_counted: >
+      {%- set kind = 'humidity' if measurement == '%' else 'temperature' -%}
+      {%- set ns = namespace(n=0) -%}
+      {%- for e in ([sensor_list] if sensor_list is string else sensor_list) if e -%}
+        {%- set dc = state_attr(e, 'device_class') -%}
+        {%- set u = state_attr(e, 'unit_of_measurement') -%}
+        {%- set other_kind = (dc is not none and dc != kind) or (dc is none and u is not none and u != measurement) -%}
+        {%- if not other_kind and is_number(states(e)) -%}{%- set ns.n = ns.n + 1 -%}{%- endif -%}
+      {%- endfor -%}
+      {{ ns.n }}
+    excluded: >
+      {%- set kind = 'humidity' if measurement == '%' else 'temperature' -%}
+      {%- set ns = namespace(l=[]) -%}
+      {%- for e in ([sensor_list] if sensor_list is string else sensor_list) if e -%}
+        {%- set dc = state_attr(e, 'device_class') -%}
+        {%- set u = state_attr(e, 'unit_of_measurement') -%}
+        {%- set other_kind = (dc is not none and dc != kind) or (dc is none and u is not none and u != measurement) -%}
+        {%- if not other_kind and not is_number(states(e)) -%}
+          {%- set ns.l = ns.l + [e ~ ' (' ~ states(e) ~ ')'] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.l }}

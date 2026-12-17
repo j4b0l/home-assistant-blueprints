@@ -1,0 +1,169 @@
+blueprint:
+  name: NFC tag instant actions
+  description: |
+    Scan an NFC tag and run, straight away and without any confirmation or
+    notification, in this order:
+
+      1. the "Turn off" entities are turned off
+      2. the "Turn on" entities are turned on
+      3. the "Automations to trigger" are triggered
+
+    Any scanner counts: a phone with the Home Assistant app, or another NFC
+    reader (e.g. an ESPHome reader).
+
+    Skip when (optional): if ANY of these conditions is true, the scan is
+    ignored. Templates in them can use trigger.event.data.device_id (the
+    device that scanned).
+
+    Repeat scans: after a run, further scans of this tag are ignored for the
+    "Repeat-scan guard" time (default 2 s), so one tap that is read twice
+    does not run everything twice.
+
+    To confirm on the scanning phone first, use nfc-tag-phone-confirm.yaml
+    instead.
+
+    Version: 2026-12-17
+  domain: automation
+
+  input:
+    tag_section:
+      name: Tag
+      icon: mdi:nfc-variant
+      input:
+        tag:
+          name: NFC tag
+          description: >
+            The tag that runs the actions. Every tag from Settings -> Tags
+            appears here as a tag.* entity.
+          selector:
+            entity:
+              filter:
+                - domain: tag
+        skip_conditions:
+          name: Skip when (optional)
+          description: >
+            If ANY of these conditions is true, the scan is ignored.
+            Empty = never skip.
+          default: []
+          selector:
+            condition: {}
+
+    actions_section:
+      name: On scan
+      icon: mdi:play-circle-outline
+      input:
+        turn_off_entities:
+          name: Turn off
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain:
+                    - switch
+                    - light
+                    - input_boolean
+        turn_on_entities:
+          name: Turn on
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain:
+                    - switch
+                    - light
+                    - input_boolean
+        automations:
+          name: Automations to trigger
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: automation
+        skip_automation_conditions:
+          name: Skip the automations' conditions
+          description: >
+            On (default): the triggered automations' conditions are skipped
+            and their actions always run. Off: their conditions are checked
+            first.
+          default: true
+          selector:
+            boolean: {}
+
+    options_section:
+      name: Options
+      icon: mdi:tune
+      collapsed: true
+      input:
+        repeat_guard:
+          name: Repeat-scan guard
+          description: >
+            After a run, further scans of this tag are ignored for this long.
+            0 = off.
+          default: 2
+          selector:
+            number:
+              min: 0
+              max: 60
+              step: 1
+              unit_of_measurement: s
+              mode: slider
+
+# The run ends with the repeat-scan guard delay; scans during it are dropped
+# silently.
+mode: single
+max_exceeded: silent
+
+variables:
+  tag_entity: !input tag
+  turn_off_entities: !input turn_off_entities
+  turn_on_entities: !input turn_on_entities
+  automations: !input automations
+  # The tag's id (UUID) that the tag_scanned event carries.
+  target_tag_id: "{{ state_attr(tag_entity, 'tag_id') }}"
+
+# Fire on any tag scan; the conditions keep only the chosen tag. (A trigger's
+# tag_id can't be templated, so the id is matched here.)
+trigger:
+  - platform: event
+    event_type: tag_scanned
+
+condition:
+  - condition: template
+    value_template: "{{ target_tag_id is not none and trigger.event.data.tag_id == target_tag_id }}"
+  # True only when none of the "Skip when" conditions is true (and when there
+  # are none).
+  - condition: not
+    conditions: !input skip_conditions
+
+action:
+  - if:
+      - condition: template
+        value_template: "{{ turn_off_entities | length > 0 }}"
+    then:
+      - service: homeassistant.turn_off
+        continue_on_error: true
+        target:
+          entity_id: "{{ turn_off_entities }}"
+  - if:
+      - condition: template
+        value_template: "{{ turn_on_entities | length > 0 }}"
+    then:
+      - service: homeassistant.turn_on
+        continue_on_error: true
+        target:
+          entity_id: "{{ turn_on_entities }}"
+  - if:
+      - condition: template
+        value_template: "{{ automations | length > 0 }}"
+    then:
+      - service: automation.trigger
+        continue_on_error: true
+        target:
+          entity_id: "{{ automations }}"
+        data:
+          skip_condition: !input skip_automation_conditions
+  - delay:
+      seconds: !input repeat_guard
