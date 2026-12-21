@@ -7,12 +7,13 @@ blueprint:
     kept, or windows and outer walls start to sweat.
 
     Reference humidity - a straight line through the ends of the usual
-    guidance table (15 % at -29 °C, 50 % at 4 °C), about 1.06 % per °C:
+    guidance table (15 % at -29 °C, 50 % at 4 °C), about 1.06 % per °C, plus
+    the "Reference offset" (default 0):
 
-      reference = 15 + (outdoor °C + 29) x 35 / 33
+      reference = 15 + (outdoor °C + 29) x 35 / 33 + offset
 
       outdoor   -29   -23   -18   -12    -7    -5     0     4 °C
-      reference  15    21    27    33    38    40    46    50 %
+      reference  15    21    27    33    38    40    46    50 %  (offset 0)
 
     Above the top temperature boundary the top's value is used, below the
     bottom boundary the bottom's (defaults 4 °C -> 50 %, -29 °C -> 15 %).
@@ -30,15 +31,27 @@ blueprint:
     maximum drop. Example: 0 °C outside -> reference 45.8 %, on below 40.8 %,
     off at 45.8 %.
 
+    What wins, top first:
+
+      1. Pause helper on             ->  switch left alone (use it by hand)
+      2. Outside the active hours    ->  switch OFF
+      3. Always-off helper on        ->  switch OFF
+      4. Always-on helper on         ->  switch ON
+      5. otherwise                   ->  humidity control as above
+
+    Active hours: start = end (default 00:00 - 00:00) means all day. A start
+    later than the end wraps past midnight (22:00 - 07:00 = overnight).
+
     Average: the plain mean of the sensors that currently report a number;
     unavailable / unknown ones are left out. With no humidity reading, or no
     outdoor temperature, the switch is left alone (or turned off, see "When
     data is missing"). A °F outdoor sensor is converted to °C.
 
-    Checked whenever a humidity sensor or the outdoor temperature changes,
-    when Home Assistant starts, when automations are reloaded, and when the
-    switch comes back from unavailable. The switch is only commanded when it
-    is on/off and in the wrong state.
+    Checked whenever a humidity sensor or the outdoor temperature changes, at
+    the start and end of the active hours, when a helper changes, when Home
+    Assistant starts, when automations are reloaded, and when the switch comes
+    back from unavailable. The switch is only commanded when it is on/off and
+    in the wrong state.
 
     Running time limit (optional): give it a helper that measures how long the
     switch has been on (e.g. a History stats helper) and a limit in hours. The
@@ -47,7 +60,14 @@ blueprint:
     the helper drops back (resets). This only notifies - the switch is not
     turned off.
 
-    Version: 2026-12-04
+    Humidifier power (optional): give it the plug's power sensor. When the
+    switch is on but the power stays under "Running power" for the "Stall
+    delay" (defaults 2 W, 2 min), the notification devices are told that the
+    humidifier has stopped - usually an empty tank. One message per stop: it
+    re-arms once the humidifier has run again for 10 min, or the switch has
+    gone off.
+
+    Version: 2026-12-21
   domain: automation
 
   input:
@@ -103,6 +123,20 @@ blueprint:
               step: 0.5
               unit_of_measurement: "%"
               mode: slider
+        humidity_offset:
+          name: Reference offset
+          description: >
+            Added to the reference humidity from the outdoor temperature:
+            positive = keep it more humid, negative = drier. 0 = the line as
+            it is.
+          default: 0
+          selector:
+            number:
+              min: -30
+              max: 30
+              step: 0.1
+              unit_of_measurement: "%"
+              mode: box
         top_temperature:
           name: Top temperature boundary
           description: >
@@ -129,6 +163,65 @@ blueprint:
               step: 0.5
               unit_of_measurement: °C
               mode: box
+
+    schedule_section:
+      name: Active hours
+      icon: mdi:clock-outline
+      collapsed: true
+      input:
+        window_start:
+          name: Start
+          description: >
+            The humidity control works from this time until "End"; outside it
+            the switch is kept OFF. Start = end = all day (default).
+          default: "00:00:00"
+          selector:
+            time: {}
+        window_end:
+          name: End
+          description: >
+            An end earlier than the start wraps past midnight, e.g. 22:00 ->
+            07:00 is overnight.
+          default: "00:00:00"
+          selector:
+            time: {}
+
+    override_section:
+      name: Manual overrides (optional)
+      icon: mdi:hand-back-right-outline
+      collapsed: true
+      input:
+        pause_helper:
+          name: Pause helper
+          description: >
+            While this toggle helper is on, the automation leaves the switch
+            alone (also outside the active hours), so it can be used by hand.
+            Notifications keep working.
+          default:
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        always_off_helper:
+          name: Always-off helper
+          description: >
+            While this toggle helper is on, the switch is kept OFF. Wins over
+            "Always on".
+          default:
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
+        always_on_helper:
+          name: Always-on helper
+          description: >
+            While this toggle helper is on, the switch is kept ON - but only
+            within the active hours.
+          default:
+          selector:
+            entity:
+              filter:
+                - domain: input_boolean
 
     time_section:
       name: Running time limit (optional)
@@ -163,6 +256,52 @@ blueprint:
               unit_of_measurement: h
               mode: box
 
+    power_section:
+      name: Humidifier power (optional)
+      icon: mdi:flash-outline
+      collapsed: true
+      input:
+        power_sensor:
+          name: Power sensor
+          description: >
+            The plug's power sensor (W). Power is used rather than current:
+            it is about five times steadier. Leave empty to turn the stall
+            notification off.
+          default:
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        running_threshold:
+          name: Running power
+          description: >
+            At or above this the humidifier counts as running. A stopped
+            humidifier (empty tank) reads 0 W; running it draws much more (e.g.
+            14 W at a low setting, 26 W at a high one).
+          default: 2
+          selector:
+            number:
+              min: 0.5
+              max: 100
+              step: 0.5
+              unit_of_measurement: W
+              mode: box
+        stall_minutes:
+          name: Stall delay
+          description: >
+            How long the power must stay under "Running power" while the
+            switch is on before the notification. Short retry bursts of an
+            empty humidifier restart the count.
+          default: 2
+          selector:
+            number:
+              min: 1
+              max: 60
+              step: 1
+              unit_of_measurement: min
+              mode: box
+
     notify_section:
       name: Notifications (optional)
       icon: mdi:bell-outline
@@ -171,8 +310,8 @@ blueprint:
         notify_devices:
           name: Notify devices
           description: >
-            Mobile app devices that get the running-time notifications.
-            None = no notifications.
+            Mobile app devices that get the running-time and stall
+            notifications. None = no notifications.
           default: []
           selector:
             device:
@@ -204,15 +343,22 @@ blueprint:
                 - label: Turn the switch off
                   value: turn_off
 
-# Runs are queued, never cancelled (a notification is never cut short); each
-# decision uses the readings from its own trigger, the newest one runs last.
-mode: queued
+# Parallel: a stall run stays open (waiting for the humidifier to run again)
+# without holding up the humidity control. All other runs take milliseconds
+# and decide on the readings from their own trigger.
+mode: parallel
 max: 10
 max_exceeded: silent
 
 trigger_variables:
   on_time_helper: !input on_time_helper
   time_limit: !input time_limit
+  pause_helper: !input pause_helper
+  always_off_helper: !input always_off_helper
+  always_on_helper: !input always_on_helper
+  power_sensor: !input power_sensor
+  running_threshold: !input running_threshold
+  target_switch: !input target_switch
 
 trigger:
   - id: humidity
@@ -240,6 +386,34 @@ trigger:
     to:
       - "on"
       - "off"
+  - id: window
+    platform: time
+    at: !input window_start
+  - id: window
+    platform: time
+    at: !input window_end
+  # Override helpers are optional, so they are watched with template triggers
+  # (an empty input can't be a trigger entity_id). Template triggers fire when
+  # they turn true: one for "on", one for "off" per helper. Never true without
+  # a helper.
+  - id: override
+    platform: template
+    value_template: "{{ pause_helper is string and is_state(pause_helper, 'on') }}"
+  - id: override
+    platform: template
+    value_template: "{{ pause_helper is string and is_state(pause_helper, 'off') }}"
+  - id: override
+    platform: template
+    value_template: "{{ always_off_helper is string and is_state(always_off_helper, 'on') }}"
+  - id: override
+    platform: template
+    value_template: "{{ always_off_helper is string and is_state(always_off_helper, 'off') }}"
+  - id: override
+    platform: template
+    value_template: "{{ always_on_helper is string and is_state(always_on_helper, 'on') }}"
+  - id: override
+    platform: template
+    value_template: "{{ always_on_helper is string and is_state(always_on_helper, 'off') }}"
   # Running time: template triggers fire once when they turn true, and re-arm
   # when they turn false again (helper reset). False without helper / limit.
   - id: time_near
@@ -266,15 +440,36 @@ trigger:
       {%- else -%}
         false
       {%- endif -%}
+  # Stall: switch on, power under the running level, held for the delay. A
+  # retry burst of an empty humidifier makes it false (restarting the count).
+  - id: stalled
+    platform: template
+    value_template: >
+      {{ power_sensor is string and power_sensor != ''
+         and is_state(target_switch, 'on')
+         and is_number(states(power_sensor))
+         and states(power_sensor) | float < running_threshold | float(0) }}
+    for:
+      minutes: !input stall_minutes
+
+condition:
+  # One stall notification per stop: while a stall run waits (see "Stall" in
+  # the actions), further stall triggers are dropped.
+  - condition: template
+    value_template: "{{ trigger.id != 'stalled' or (this.attributes.current | int(0)) == 0 }}"
 
 variables:
   humidity_sensors: !input humidity_sensors
   outdoor_temperature: !input outdoor_temperature
-  target_switch: !input target_switch
   max_drop: !input max_drop
+  humidity_offset: !input humidity_offset
   top_temperature: !input top_temperature
   bottom_temperature: !input bottom_temperature
+  window_start: !input window_start
+  window_end: !input window_end
+  stall_minutes: !input stall_minutes
   no_data_action: !input no_data_action
+  notify_devices: !input notify_devices
   notify_title: !input notify_title
   trigger_id: "{{ trigger.id | default('') }}"
   # Numeric readings only (unavailable / unknown / text are skipped).
@@ -296,17 +491,41 @@ variables:
     {%- else -%}
       {{ none }}
     {%- endif -%}
-  # 15 % at -29 °C .. 50 % at 4 °C, the temperature clamped to the boundaries.
+  # 15 % at -29 °C .. 50 % at 4 °C, the temperature clamped to the boundaries,
+  # plus the offset; kept within 0-100 %.
   reference_humidity: >
     {%- if outdoor_celsius is none -%}
       {{ none }}
     {%- else -%}
       {%- set t = [[outdoor_celsius, bottom_temperature | float] | max, top_temperature | float] | min -%}
-      {{ (15 + (t + 29) * 35 / 33) | round(1) }}
+      {%- set r = 15 + (t + 29) * 35 / 33 + humidity_offset | float(0) -%}
+      {{ ([[r, 0] | max, 100] | min) | round(1) }}
     {%- endif -%}
+  # Active hours, HH:MM:SS compared as text; start = end = all day, start
+  # after end = across midnight.
+  in_window: >
+    {%- set s = (window_start ~ ':00')[:8] -%}
+    {%- set e = (window_end ~ ':00')[:8] -%}
+    {%- set n = now().strftime('%H:%M:%S') -%}
+    {%- if s == e -%}
+      true
+    {%- elif s < e -%}
+      {{ s <= n and n < e }}
+    {%- else -%}
+      {{ n >= s or n < e }}
+    {%- endif -%}
+  paused: "{{ pause_helper is string and is_state(pause_helper, 'on') }}"
+  forced_off: "{{ always_off_helper is string and is_state(always_off_helper, 'on') }}"
+  forced_on: "{{ always_on_helper is string and is_state(always_on_helper, 'on') }}"
   # 'on' / 'off' = where the switch should be, 'keep' = leave it alone.
   desired: >
-    {%- if average_humidity is none or reference_humidity is none -%}
+    {%- if paused -%}
+      keep
+    {%- elif not in_window or forced_off -%}
+      off
+    {%- elif forced_on -%}
+      on
+    {%- elif average_humidity is none or reference_humidity is none -%}
       {{ 'off' if no_data_action == 'turn_off' else 'keep' }}
     {%- elif average_humidity >= reference_humidity -%}
       off
@@ -347,7 +566,7 @@ action:
           - condition: template
             value_template: "{{ time_message | length > 0 }}"
           - repeat:
-              for_each: !input notify_devices
+              for_each: "{{ notify_devices }}"
               sequence:
                 # Device actions reject a templated device_id, so call the
                 # mobile_app notify service built from the device's (original)
@@ -357,6 +576,38 @@ action:
                   data:
                     title: "{{ notify_title }}"
                     message: "{{ time_message }}"
+      # --- Stall: switch on, humidifier not running (never touches the switch)
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger_id == 'stalled' and notify_devices | length > 0 }}"
+        sequence:
+          - variables:
+              switch_name: "{{ state_attr(target_switch, 'friendly_name') or target_switch }}"
+              stall_message: >-
+                {{ switch_name }} is on, but the humidifier has drawn under
+                {{ '%g' | format(running_threshold | float(0)) }} W for {{ stall_minutes }} min
+                (now {{ states(power_sensor) }} W) - out of water?
+          - repeat:
+              for_each: "{{ notify_devices }}"
+              sequence:
+                - service: >-
+                    notify.mobile_app_{{ device_attr(repeat.item, 'name') | slugify }}
+                  data:
+                    title: "{{ notify_title }}"
+                    message: "{{ stall_message }}"
+          # Stay open until the humidifier has run again for 10 min (a refill;
+          # retry bursts of an empty tank last about a minute) or the switch
+          # is no longer on. The condition at the top drops stall triggers
+          # meanwhile, so one stop = one message.
+          - wait_for_trigger:
+              - platform: template
+                value_template: >
+                  {{ is_number(states(power_sensor))
+                     and states(power_sensor) | float >= running_threshold | float(0) }}
+                for:
+                  minutes: 10
+              - platform: template
+                value_template: "{{ not is_state(target_switch, 'on') }}"
     # --- Humidity control ----------------------------------------------------
     default:
       # Only when a change is needed and the switch can take it (not
