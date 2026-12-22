@@ -1,23 +1,42 @@
 blueprint:
   name: Multilevel switch hourly level
   description: |
-    When a light on a multilevel switch (e.g. a Shelly Wave dimmer) is
-    switched ON, set its brightness to the level scheduled for the current
-    hour. One level per hour of the 24 h clock: "07:00 - 07:59" is the level
-    for any switch-on from 07:00 to 07:59.
+    Set a light on a multilevel switch (e.g. a Shelly Wave dimmer) to the
+    brightness scheduled for the hour of the day. One level per hour of the
+    24 h clock: "07:00 - 07:59" is the level from 07:00 to 07:59.
 
-    - Only the off -> on change applies a level. Switching off needs nothing:
-      a dimmer cannot be given a level while off without turning on, so the
-      next switch-on picks up the level of its hour.
-    - By default only switch-ons at the device itself (the wall switch)
-      count: a change Home Assistant did not start - no user, no automation
-      or script behind it. Switch-ons from Home Assistant (dashboard, scenes,
+    - Switch-on (off -> on): the level of the current hour is applied. By
+      default only switch-ons at the device itself (the wall switch) count:
+      a change Home Assistant did not start - no user, no automation or
+      script behind it. Switch-ons from Home Assistant (dashboard, scenes,
       automations, voice assistants) keep the brightness they asked for.
       Turn off "Wall switch only" to apply the schedule to every switch-on.
-    - 0 % for an hour = leave the device's own level in that hour.
-    - Nothing is sent when the light is already at the scheduled level.
+    - Hour change (off by default, "Follow the clock"): while the light is
+      on, at each full hour the new hour's level is applied when it differs
+      from the previous hour's. When both hours have the same level nothing
+      is sent, so a brightness set by hand stays until the scheduled level
+      next changes. This works however the light was switched on.
+    - 0 % for an hour = leave the light as it is in that hour: no change at
+      a switch-on, nor at the change into that hour.
+    - Dimmable LED bulbs (on by default): a scheduled level between 1 % and
+      "LED minimum level" (default 20 %) is raised to that minimum, so the
+      bulb is never sent a level where it may flicker, buzz or drop out.
+      20 % is the level ENERGY STAR dimmable bulbs and NEMA's LED dimming
+      compatibility mark guarantee; many bulbs go down to 10 % or lower, so
+      lower it for yours if it stays steady there. Turn "Dimmable LED bulbs"
+      off for incandescent / halogen bulbs, which dim smoothly to 1 %.
+    - Disable helper (optional): while the chosen helper or switch is in
+      the chosen state (e.g. an "away" toggle on, or a "someone home"
+      sensor off), nothing is done. When it ends nothing is sent either;
+      the next switch-on or level change applies the schedule.
+    - Nothing is sent while the light is off (a dimmer cannot take a level
+      while off without turning on, so the next switch-on picks it up), or
+      when it is already at the scheduled level.
 
-    Version: 2026-12-10
+    What was the separate "Multilevel switch time-of-day level" blueprint
+    is "Wall switch only" off and "Follow the clock" on.
+
+    Version: 2026-12-22.1
   domain: automation
 
   input:
@@ -37,11 +56,79 @@ blueprint:
         physical_only:
           name: Wall switch only
           description: >
-            On: apply the schedule only when the light is switched on at the
-            device itself. Off: on every switch-on, also from Home Assistant.
+            On: apply the schedule at a switch-on only when the light is
+            switched on at the device itself. Off: on every switch-on, also
+            from Home Assistant. Does not affect "Follow the clock".
           default: true
           selector:
             boolean: {}
+        follow_clock:
+          name: Follow the clock
+          description: >
+            On: while the light is on, apply the new hour's level at every
+            full hour whose level differs from the previous hour's. Off: act
+            only at a switch-on.
+          default: false
+          selector:
+            boolean: {}
+        led_bulbs:
+          name: Dimmable LED bulbs
+          description: >
+            On: never send a level below "LED minimum level" (0 % still means
+            leave as is). Off: incandescent / halogen bulbs, every level is
+            sent as set, down to 1 %.
+          default: true
+          selector:
+            boolean: {}
+        led_min_level:
+          name: LED minimum level
+          description: >
+            Lowest level sent to LED bulbs. 20 % is safe for any bulb sold as
+            dimmable; if yours stays steady (no flicker, buzz or switching
+            off) lower, set that level plus a few %. If the dimmer itself
+            already maps 1 % to a safe level (e.g. a Shelly "min/max
+            brightness" range), set 1. Used only with "Dimmable LED bulbs" on.
+          default: 20
+          selector:
+            number:
+              min: 1
+              max: 50
+              step: 1
+              unit_of_measurement: "%"
+              mode: slider
+
+    disable_section:
+      name: Disable
+      icon: mdi:pause-circle-outline
+      collapsed: true
+      input:
+        disable_entity:
+          name: Disable helper
+          description: >
+            Optional toggle helper, switch or binary sensor (e.g. "away from
+            home"). While it is in the state below, the automation does
+            nothing.
+          default:
+          selector:
+            entity:
+              filter:
+                - domain:
+                    - input_boolean
+                    - switch
+                    - binary_sensor
+        disable_state:
+          name: Disable while the helper is
+          description: >
+            On for an "away" / "pause" toggle; Off for a "someone home" sensor
+            or a switch that enables the schedule.
+          default: "on"
+          selector:
+            select:
+              options:
+                - label: "On"
+                  value: "on"
+                - label: "Off"
+                  value: "off"
 
     night_section:
       name: Night (00:00 - 05:59)
@@ -50,7 +137,7 @@ blueprint:
       input:
         hour_00:
           name: "00:00 - 00:59"
-          default: 10
+          default: 20
           selector:
             number:
               min: 0
@@ -60,7 +147,7 @@ blueprint:
               mode: slider
         hour_01:
           name: "01:00 - 01:59"
-          default: 10
+          default: 20
           selector:
             number:
               min: 0
@@ -70,7 +157,7 @@ blueprint:
               mode: slider
         hour_02:
           name: "02:00 - 02:59"
-          default: 10
+          default: 20
           selector:
             number:
               min: 0
@@ -80,7 +167,7 @@ blueprint:
               mode: slider
         hour_03:
           name: "03:00 - 03:59"
-          default: 10
+          default: 20
           selector:
             number:
               min: 0
@@ -90,7 +177,7 @@ blueprint:
               mode: slider
         hour_04:
           name: "04:00 - 04:59"
-          default: 10
+          default: 20
           selector:
             number:
               min: 0
@@ -298,7 +385,7 @@ blueprint:
               mode: slider
         hour_23:
           name: "23:00 - 23:59"
-          default: 10
+          default: 20
           selector:
             number:
               min: 0
@@ -307,7 +394,8 @@ blueprint:
               unit_of_measurement: "%"
               mode: slider
 
-# Each switch-on is handled in turn; a run takes one service call.
+# A switch-on and an hour change are handled in turn; a run takes at most one
+# service call.
 mode: queued
 max: 5
 max_exceeded: silent
@@ -318,11 +406,22 @@ trigger:
     entity_id: !input light_entity
     from: "off"
     to: "on"
+    id: switched_on
+  # Every full hour (hh:00:00), only with "Follow the clock" on (HA reads
+  # `enabled` when it loads the automation).
+  - platform: time_pattern
+    minutes: 0
+    id: hour_change
+    enabled: !input follow_clock
 
 variables:
   light_entity: !input light_entity
   physical_only: !input physical_only
-  # levels[h] = level for h:00 - h:59.
+  led_bulbs: !input led_bulbs
+  led_min_level: !input led_min_level
+  disable_entity: !input disable_entity
+  disable_state: !input disable_state
+  # levels[h] = level for h:00 - h:59, as set (before the LED minimum).
   levels:
     - !input hour_00
     - !input hour_01
@@ -348,19 +447,40 @@ variables:
     - !input hour_21
     - !input hour_22
     - !input hour_23
-  level: "{{ levels[now().hour] | int(0) }}"
+  hour: "{{ now().hour }}"
+  # Level to send: 0 stays 0 (leave as is); with LED bulbs 1 .. minimum is
+  # raised to the minimum.
+  level_floor: "{{ (led_min_level | int(1)) if led_bulbs else 1 }}"
+  level: >
+    {% set l = levels[hour] | int(0) %}
+    {{ 0 if l <= 0 else [l, level_floor] | max }}
+  previous_level: >
+    {% set l = levels[(hour - 1) % 24] | int(0) %}
+    {{ 0 if l <= 0 else [l, level_floor] | max }}
 
 condition:
-  # Wall switch: the change carries a fresh context - no user (dashboard,
-  # voice) and no parent (automation, script, scene) behind it.
+  # Disable helper (optional) in its "disabled" state.
   - condition: template
     value_template: >
-      {{ not physical_only
+      {{ not (disable_entity is string and disable_entity != ''
+              and is_state(disable_entity, disable_state)) }}
+  - condition: template
+    value_template: "{{ is_state(light_entity, 'on') }}"
+  # Wall switch: the change carries a fresh context - no user (dashboard,
+  # voice) and no parent (automation, script, scene) behind it. Checked only
+  # for a switch-on; an hour change has no state change to look at.
+  - condition: template
+    value_template: >
+      {{ trigger.id != 'switched_on' or not physical_only
          or (trigger.to_state.context.user_id is none
              and trigger.to_state.context.parent_id is none) }}
-  # 0 % = leave the device's own level.
+  # 0 % = leave the light as it is.
   - condition: template
     value_template: "{{ level > 0 }}"
+  # At an hour change only when the scheduled level changes, so a level set
+  # by hand is kept while the schedule stays the same.
+  - condition: template
+    value_template: "{{ trigger.id != 'hour_change' or level != previous_level }}"
   # Already at the scheduled level (brightness is 0-255).
   - condition: template
     value_template: >
